@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#101311">
+    <meta name="description" content="Create a racing room or join your friends with a code.">
+    <title>Gridline — Race together</title>
+    <link rel="stylesheet" href="./styles.css">
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js" defer></script>
+    <script src="./config.js" defer></script>
+    <script src="./app.js" defer></script>
+  </head>
+  <body>
+    <div class="page-shell">
+      <header class="topbar">
+        <a class="brand" href="/" aria-label="Gridline home">
+          <span class="brand-mark" aria-hidden="true">G</span>
+          <span>GRIDLINE</span>
+        </a>
+        <div class="connection-indicator">
+          <span id="connection-dot" class="connection-dot"></span>
+          <span id="connection-label">Connecting</span>
+        </div>
+      </header>
+
+      <main>
+        <section id="home-screen" class="screen hero-grid">
+          <div class="hero-copy">
+            <p class="eyebrow"><span class="eyebrow-line"></span> YOUR NEXT RACE STARTS HERE</p>
+            <h1>Race together.<br><span>Anywhere.</span></h1>
+            <p class="hero-description">
+              Create a room, share the code, and get your crew on the grid.
+            </p>
+          </div>
+
+          <div class="action-card">
+            <div class="card-topline">
+              <span class="card-label">GET ON THE GRID</span>
+              <span class="card-index">01 / 02</span>
+            </div>
+            <label class="field-label" for="create-name">YOUR DRIVER NAME</label>
+            <input id="create-name" class="text-input" maxlength="16" autocomplete="nickname" placeholder="e.g. Alex">
+            <button id="create-room" class="button button-primary" type="button">
+              <span>Create a room</span><span class="button-arrow" aria-hidden="true">→</span>
+            </button>
+            <div class="button-divider"><span>OR</span></div>
+            <button id="show-join" class="button button-secondary" type="button">
+              <span>Join with a code</span><span class="button-arrow" aria-hidden="true">↗</span>
+            </button>
+            <p id="home-error" class="message message-error" role="alert" hidden></p>
+          </div>
+
+          <div class="hero-footer">
+            <span class="footer-marker"></span>
+            <span>NO ACCOUNT NEEDED</span>
+            <span class="footer-separator">/</span>
+            <span>JUST YOU AND YOUR CREW</span>
+          </div>
+          <div class="hero-decoration" aria-hidden="true">
+            <span class="track-label track-label-top">PIT LANE</span>
+            <span class="track-label track-label-bottom">START / FINISH</span>
+            <span class="track-number">06</span>
+          </div>
+        </section>
+
+        <section id="join-screen" class="screen centered-screen" hidden>
+          <div class="narrow-card">
+            <button class="back-button" data-go-home type="button">← <span>Back</span></button>
+            <p class="eyebrow"><span class="eyebrow-line"></span> JOIN YOUR CREW</p>
+            <h1 class="page-title">Enter the<br><span>room code.</span></h1>
+            <p class="hero-description">Ask the room host for their 6-character code.</p>
+            <form id="join-form" class="join-form">
+              <label class="field-label" for="join-name">YOUR DRIVER NAME</label>
+              <input id="join-name" class="text-input" maxlength="16" autocomplete="nickname" placeholder="e.g. Alex">
+              <label class="field-label" for="room-code">ROOM CODE</label>
+              <input id="room-code" class="text-input room-code-input" maxlength="6" minlength="6"
+                pattern="[A-HJ-NP-Z2-9a-hj-np-z2-9]{6}" autocomplete="one-time-code"
+                autocapitalize="characters" spellcheck="false" placeholder="ABC123" required>
+              <button id="join-room" class="button button-primary" type="submit">
+                <span>Join the room</span><span class="button-arrow" aria-hidden="true">→</span>
+              </button>
+              <p id="join-error" class="message message-error" role="alert" hidden></p>
+            </form>
+          </div>
+        </section>
+
+        <section id="lobby-screen" class="screen centered-screen" hidden>
+          <div class="lobby-card">
+            <div class="lobby-heading">
+              <div>
+                <p class="eyebrow"><span class="eyebrow-line"></span> ROOM CREATED</p>
+                <h1 class="page-title">The grid is<br><span>yours.</span></h1>
+              </div>
+              <span class="lobby-flag" aria-hidden="true">G</span>
+            </div>
+            <p class="hero-description">Share this code with your friends so they can join.</p>
+            <div class="code-panel">
+              <span class="field-label">ROOM CODE</span>
+              <div class="code-row">
+                <output id="lobby-code" class="room-code-display"></output>
+                <button id="copy-code" class="copy-button" type="button" aria-label="Copy invite link">COPY LINK</button>
+              </div>
+            </div>
+            <div class="roster-heading">
+              <span class="field-label">DRIVERS IN THE ROOM</span>
+              <span id="player-count" class="player-count">0</span>
+            </div>
+            <ul id="player-list" class="player-list" aria-live="polite"></ul>
+            <p id="lobby-status" class="lobby-status">Waiting for your friends to join…</p>
+            <p id="lobby-error" class="message message-error" role="alert" hidden></p>
+            <button id="leave-room" class="button button-secondary" type="button">
+              <span>Leave room</span><span class="button-arrow" aria-hidden="true">↗</span>
+            </button>
+          </div>
+        </section>
+      </main>
+
+      <footer class="site-footer">
+        <span>GRIDLINE <span class="footer-year">/ ONLINE LOBBY</span></span>
+        <span>BUILT FOR THE STARTING LINE</span>
+      </footer>
+    </div>
+  </body>
+</html>
