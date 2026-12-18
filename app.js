@@ -2,6 +2,7 @@ const screens = {
   home: document.querySelector("#home-screen"),
   join: document.querySelector("#join-screen"),
   lobby: document.querySelector("#lobby-screen"),
+  race: document.querySelector("#race-screen"),
 };
 
 const connectionDot = document.querySelector("#connection-dot");
@@ -18,8 +19,37 @@ const lobbyCode = document.querySelector("#lobby-code");
 const playerCount = document.querySelector("#player-count");
 const playerList = document.querySelector("#player-list");
 const lobbyStatus = document.querySelector("#lobby-status");
+const raceCanvas = document.querySelector("#race-canvas");
+const raceContext = raceCanvas.getContext("2d");
+const raceOverlay = document.querySelector("#race-overlay");
+const raceOverlayTitle = document.querySelector("#race-overlay-title");
+const raceOverlayDescription = document.querySelector("#race-overlay-description");
+const raceResult = document.querySelector("#race-result");
+const raceStartButton = document.querySelector("#start-race");
+const raceHomeButton = document.querySelector("#race-home");
+const roomStartRaceButton = document.querySelector("#start-room-race");
+const raceModeLabel = document.querySelector("#race-mode-label");
+const raceTitle = document.querySelector("#race-title");
+const raceExitButton = document.querySelector("#exit-race");
+const raceNetworkStatus = document.querySelector("#race-network-status");
+const raceTimeDisplay = document.querySelector("#race-time");
+const raceSpeedDisplay = document.querySelector("#race-speed");
+const raceSurfaceDisplay = document.querySelector("#race-surface");
+const raceProgressFill = document.querySelector("#race-progress-fill");
 
 const codeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const track = {
+  width: 960,
+  height: 560,
+  centerX: 480,
+  centerY: 280,
+  outerRadiusX: 410,
+  outerRadiusY: 235,
+  innerRadiusX: 226,
+  innerRadiusY: 108,
+  laneRadiusX: 318,
+  laneRadiusY: 171,
+};
 const supabaseConfig = window.GRIDLINE_CONFIG || {};
 const hasConfig =
   typeof supabaseConfig.supabaseUrl === "string" &&
@@ -37,10 +67,41 @@ const supabaseClient =
     : null;
 const setupMessage = hasConfig
   ? "Could not load the Supabase client. Check your internet connection and reload."
-  : "Add your Supabase project URL and publishable key to config.js first.";
+  : "Create a Supabase project, then add its Project URL and publishable key to config.js.";
 
 let activeRoomCode = null;
 let currentChannel = null;
+let activeDriverName = "Racer";
+let raceReturnToLobby = false;
+let sharedStartAt = 0;
+let lastRaceStateAt = 0;
+let raceStateSending = false;
+let raceSyncWarningShown = false;
+const remoteCars = new Map();
+const playerId =
+  window.crypto && typeof window.crypto.randomUUID === "function"
+    ? window.crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+const controls = {
+  accelerate: false,
+  brake: false,
+  left: false,
+  right: false,
+};
+const car = {
+  x: track.centerX,
+  y: track.centerY - track.laneRadiusY,
+  heading: 0,
+  speed: 0,
+};
+let racePhase = "idle";
+let raceProgress = 0;
+let nextCheckpoint = 0;
+let lastTrackAngle = -Math.PI / 2;
+let raceStartedAt = 0;
+let raceElapsed = 0;
+let lastFrameAt = 0;
+let animationFrame = 0;
 
 function showScreen(name) {
   Object.entries(screens).forEach(([screenName, element]) => {
@@ -86,6 +147,7 @@ function readPlayers(channel) {
     .flat()
     .filter((presence) => typeof presence.name === "string")
     .map((presence) => ({
+      id: presence.playerId,
       name: presence.name,
       role: presence.role,
     }));
@@ -124,9 +186,77 @@ function renderPlayers(players) {
       : "Waiting for your friends to join…";
 }
 
-function openLobby(roomCode, players, channel) {
+function receiveRaceState(payload) {
+  if (
+    !payload ||
+    typeof payload.playerId !== "string" ||
+    payload.playerId === playerId
+  ) {
+    return;
+  }
+
+  if (payload.active === false) {
+    remoteCars.delete(payload.playerId);
+  } else if (
+    Number.isFinite(payload.x) &&
+    Number.isFinite(payload.y) &&
+    Number.isFinite(payload.heading) &&
+    typeof payload.name === "string"
+  ) {
+    remoteCars.set(payload.playerId, {
+      x: Math.max(0, Math.min(track.width, payload.x)),
+      y: Math.max(0, Math.min(track.height, payload.y)),
+      heading: payload.heading,
+      speed: Number.isFinite(payload.speed) ? payload.speed : 0,
+      name: payload.name.slice(0, 16),
+    });
+  }
+
+  if (!screens.race.hidden) {
+    drawRaceScene();
+  }
+}
+
+function showRaceSyncWarning() {
+  if (raceSyncWarningShown) {
+    return;
+  }
+  raceSyncWarningShown = true;
+  raceNetworkStatus.textContent = "Connection to other drivers was interrupted.";
+  raceNetworkStatus.hidden = false;
+}
+
+function broadcastRaceState(active) {
+  if (!activeRoomCode || !currentChannel) {
+    return;
+  }
+
+  const message = currentChannel.send({
+    type: "broadcast",
+    event: "race-state",
+    payload: {
+      playerId,
+      name: activeDriverName,
+      active,
+      x: car.x,
+      y: car.y,
+      heading: car.heading,
+      speed: car.speed,
+    },
+  });
+  message.then((status) => {
+    if (status !== "ok") {
+      showRaceSyncWarning();
+    }
+  }).catch(() => {
+    showRaceSyncWarning();
+  });
+}
+
+function openLobby(roomCode, players, channel, name) {
   activeRoomCode = roomCode;
   currentChannel = channel;
+  activeDriverName = name;
   lobbyCode.textContent = roomCode;
   renderPlayers(players);
   showMessage(lobbyError, "");
@@ -153,7 +283,22 @@ function subscribeToRoom(roomCode, name, role) {
     const channel = supabaseClient.channel(`gridline:${roomCode}`, {
       config: {
         private: false,
+        broadcast: {
+          self: false,
+        },
+        presence: {
+          key: playerId,
+        },
       },
+    });
+    channel.on("broadcast", { event: "race-start" }, (message) => {
+      const startAt = Number(message && message.payload && message.payload.startAt);
+      if (Number.isFinite(startAt)) {
+        beginRace(startAt, true);
+      }
+    });
+    channel.on("broadcast", { event: "race-state" }, (message) => {
+      receiveRaceState(message && message.payload);
     });
     let subscribed = false;
     let initialSyncReceived = false;
@@ -198,6 +343,7 @@ function subscribeToRoom(roomCode, name, role) {
       trackingStarted = true;
       try {
         const status = await channel.track({
+          playerId,
           name,
           role,
           joinedAt: new Date().toISOString(),
@@ -207,7 +353,7 @@ function subscribeToRoom(roomCode, name, role) {
           return;
         }
         finish();
-        resolve({ roomCode, players: readPlayers(channel), channel });
+        resolve({ roomCode, players: readPlayers(channel), channel, name });
       } catch {
         fail(new Error("Could not connect to the room. Please try again."));
       }
@@ -215,6 +361,14 @@ function subscribeToRoom(roomCode, name, role) {
 
     channel.on("presence", { event: "sync" }, () => {
       initialSyncReceived = true;
+      const onlineIds = new Set(
+        readPlayers(channel).map((player) => player.id).filter(Boolean)
+      );
+      for (const id of remoteCars.keys()) {
+        if (!onlineIds.has(id)) {
+          remoteCars.delete(id);
+        }
+      }
       if (currentChannel === channel && activeRoomCode === roomCode) {
         renderPlayers(readPlayers(channel));
       }
@@ -254,7 +408,7 @@ async function createRoom() {
       const roomCode = makeRoomCode();
       try {
         const result = await subscribeToRoom(roomCode, getName(createName), "host");
-        openLobby(result.roomCode, result.players, result.channel);
+        openLobby(result.roomCode, result.players, result.channel, result.name);
         return;
       } catch (error) {
         if (error.code !== "ROOM_TAKEN") {
@@ -281,7 +435,7 @@ async function joinRoom(roomCode, name) {
   setBusy(joinButton, true, "Joining room…");
   try {
     const result = await subscribeToRoom(roomCode, name, "guest");
-    openLobby(result.roomCode, result.players, result.channel);
+    openLobby(result.roomCode, result.players, result.channel, result.name);
   } catch (error) {
     showMessage(joinError, error.message);
     setConnectionStatus(error.code === "ROOM_NOT_FOUND" ? "Ready" : "Unavailable");
@@ -290,6 +444,516 @@ async function joinRoom(roomCode, name) {
   }
 }
 
+function drawEllipse(context, radiusX, radiusY) {
+  context.beginPath();
+  context.ellipse(
+    track.centerX,
+    track.centerY,
+    radiusX,
+    radiusY,
+    0,
+    0,
+    Math.PI * 2
+  );
+}
+
+function drawCurb(radiusX, radiusY, width) {
+  drawEllipse(raceContext, radiusX, radiusY);
+  raceContext.lineWidth = width;
+  raceContext.setLineDash([18, 14]);
+  raceContext.lineDashOffset = 0;
+  raceContext.strokeStyle = "#d5534d";
+  raceContext.stroke();
+  raceContext.lineDashOffset = 16;
+  raceContext.strokeStyle = "#f1eee1";
+  raceContext.stroke();
+  raceContext.setLineDash([]);
+}
+
+function drawTrack() {
+  raceContext.fillStyle = "#24412e";
+  raceContext.fillRect(0, 0, track.width, track.height);
+
+  drawEllipse(raceContext, track.outerRadiusX, track.outerRadiusY);
+  raceContext.fillStyle = "#343a3b";
+  raceContext.fill();
+
+  drawEllipse(raceContext, track.innerRadiusX, track.innerRadiusY);
+  raceContext.fillStyle = "#304b36";
+  raceContext.fill();
+
+  drawCurb(track.outerRadiusX - 1, track.outerRadiusY - 1, 13);
+  drawCurb(track.innerRadiusX + 1, track.innerRadiusY + 1, 11);
+
+  drawEllipse(raceContext, track.laneRadiusX, track.laneRadiusY);
+  raceContext.lineWidth = 2;
+  raceContext.strokeStyle = "rgba(235, 239, 226, 0.38)";
+  raceContext.setLineDash([12, 17]);
+  raceContext.stroke();
+  raceContext.setLineDash([]);
+
+  raceContext.fillStyle = "rgba(220, 230, 207, 0.48)";
+  raceContext.font = '500 16px "DM Mono", monospace';
+  raceContext.textAlign = "center";
+  raceContext.fillText("GRIDLINE", track.centerX, track.centerY - 5);
+  raceContext.fillStyle = "rgba(220, 230, 207, 0.34)";
+  raceContext.font = '10px "DM Mono", monospace';
+  raceContext.fillText("ONE LAP CIRCUIT", track.centerX, track.centerY + 15);
+
+  [0, Math.PI / 2, Math.PI].forEach((angle, index) => {
+    const x = track.centerX + Math.cos(angle) * track.laneRadiusX;
+    const y = track.centerY + Math.sin(angle) * track.laneRadiusY;
+    raceContext.beginPath();
+    raceContext.arc(x, y, 5, 0, Math.PI * 2);
+    raceContext.fillStyle = index < nextCheckpoint ? "#c6f36b" : "#f1eee1";
+    raceContext.fill();
+  });
+
+  const tileSize = 8;
+  const tileRows = Math.floor(
+    (track.outerRadiusY - track.innerRadiusY) / tileSize
+  );
+  const startY = track.centerY - track.outerRadiusY + 4;
+  for (let row = 0; row < tileRows; row += 1) {
+    for (let column = 0; column < 2; column += 1) {
+      raceContext.fillStyle = (row + column) % 2 === 0 ? "#f4f2e8" : "#111512";
+      raceContext.fillRect(
+        track.centerX - tileSize + column * tileSize,
+        startY + row * tileSize,
+        tileSize,
+        tileSize
+      );
+    }
+  }
+}
+
+function drawCar(vehicle, color, label) {
+  raceContext.save();
+  raceContext.translate(vehicle.x, vehicle.y);
+  raceContext.rotate(vehicle.heading);
+
+  raceContext.fillStyle = "rgba(0, 0, 0, 0.35)";
+  raceContext.fillRect(-18, -7, 38, 18);
+
+  raceContext.fillStyle = "#111311";
+  raceContext.fillRect(-12, -11, 9, 4);
+  raceContext.fillRect(7, -11, 9, 4);
+  raceContext.fillRect(-12, 7, 9, 4);
+  raceContext.fillRect(7, 7, 9, 4);
+
+  raceContext.beginPath();
+  raceContext.moveTo(-17, -8);
+  raceContext.lineTo(10, -8);
+  raceContext.lineTo(17, -4);
+  raceContext.lineTo(17, 4);
+  raceContext.lineTo(10, 8);
+  raceContext.lineTo(-17, 8);
+  raceContext.closePath();
+  raceContext.fillStyle = color;
+  raceContext.fill();
+
+  raceContext.fillStyle = "#34423b";
+  raceContext.fillRect(-3, -6, 10, 12);
+  raceContext.fillStyle = "#f4f2e8";
+  raceContext.fillRect(12, -5, 3, 3);
+  raceContext.fillRect(12, 2, 3, 3);
+  raceContext.fillStyle = "#202722";
+  raceContext.font = 'bold 7px "DM Mono", monospace';
+  raceContext.textAlign = "center";
+  raceContext.fillText("01", -10, 2.5);
+
+  raceContext.restore();
+
+  raceContext.font = '10px "DM Mono", monospace';
+  raceContext.textAlign = "center";
+  raceContext.lineWidth = 3;
+  raceContext.strokeStyle = "rgba(12, 16, 13, 0.9)";
+  raceContext.strokeText(label, vehicle.x, vehicle.y - 17);
+  raceContext.fillStyle = "#f2f4ee";
+  raceContext.fillText(label, vehicle.x, vehicle.y - 17);
+}
+
+function drawRaceScene() {
+  if (!raceContext) {
+    return;
+  }
+  raceContext.clearRect(0, 0, track.width, track.height);
+  drawTrack();
+  const carColors = ["#ff887e", "#76cfff", "#ffd36f", "#c5a5ff"];
+  let colorIndex = 0;
+  remoteCars.forEach((remoteCar, id) => {
+    if (id !== playerId) {
+      drawCar(remoteCar, carColors[colorIndex % carColors.length], remoteCar.name);
+      colorIndex += 1;
+    }
+  });
+  drawCar(car, "#c6f36b", "YOU");
+}
+
+function resizeRaceCanvas() {
+  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  raceCanvas.width = track.width * pixelRatio;
+  raceCanvas.height = track.height * pixelRatio;
+  raceContext.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  drawRaceScene();
+}
+
+function updateRaceHud(onTrack) {
+  raceTimeDisplay.textContent = (raceElapsed / 1000).toFixed(2);
+  raceSpeedDisplay.textContent = String(Math.round(Math.abs(car.speed) * 0.55));
+  raceSurfaceDisplay.textContent =
+    racePhase === "running"
+      ? onTrack
+        ? "ON TRACK"
+        : "OFF TRACK"
+      : racePhase === "finished"
+        ? "FINISHED"
+        : "READY";
+  raceSurfaceDisplay.classList.toggle("is-off-road", racePhase === "running" && !onTrack);
+  const progress = Math.max(0, Math.min(1, raceProgress / (Math.PI * 2)));
+  raceProgressFill.style.width = `${progress * 100}%`;
+}
+
+function isOnTrack(x, y) {
+  const offsetX = x - track.centerX;
+  const offsetY = y - track.centerY;
+  const outer =
+    (offsetX * offsetX) / (track.outerRadiusX * track.outerRadiusX) +
+    (offsetY * offsetY) / (track.outerRadiusY * track.outerRadiusY);
+  const inner =
+    (offsetX * offsetX) / (track.innerRadiusX * track.innerRadiusX) +
+    (offsetY * offsetY) / (track.innerRadiusY * track.innerRadiusY);
+  return outer <= 1 && inner >= 1;
+}
+
+function getTrackAngle() {
+  return Math.atan2(
+    (car.y - track.centerY) / track.laneRadiusY,
+    (car.x - track.centerX) / track.laneRadiusX
+  );
+}
+
+function shortestAngleDelta(current, previous) {
+  let delta = current - previous;
+  if (delta > Math.PI) {
+    delta -= Math.PI * 2;
+  } else if (delta < -Math.PI) {
+    delta += Math.PI * 2;
+  }
+  return delta;
+}
+
+function finishRace() {
+  racePhase = "finished";
+  raceResult.textContent = `${(raceElapsed / 1000).toFixed(2)} seconds`;
+  raceResult.hidden = false;
+  raceOverlayTitle.textContent = "Lap complete!";
+  raceOverlayDescription.textContent = "Nice driving. Your one-lap time is:";
+  raceStartButton.hidden = false;
+  raceStartButton.querySelector("span").textContent = "Race again";
+  raceHomeButton.hidden = false;
+  raceHomeButton.querySelector("span").textContent =
+    raceReturnToLobby ? "Back to lobby" : "Back to home";
+  raceOverlay.hidden = false;
+  if (raceReturnToLobby) {
+    broadcastRaceState(true);
+  }
+}
+
+function updateCar(deltaTime) {
+  if (controls.accelerate) {
+    car.speed += 310 * deltaTime;
+  }
+  if (controls.brake) {
+    if (car.speed > 0) {
+      car.speed = Math.max(0, car.speed - 520 * deltaTime);
+    } else {
+      car.speed = Math.max(-85, car.speed - 180 * deltaTime);
+    }
+  }
+  if (!controls.accelerate && !controls.brake) {
+    car.speed *= Math.exp(-1.25 * deltaTime);
+  }
+  car.speed = Math.max(-85, Math.min(270, car.speed));
+
+  const steering = Number(controls.right) - Number(controls.left);
+  if (steering !== 0 && Math.abs(car.speed) > 2) {
+    const speedFactor = 0.3 + 0.7 * Math.min(Math.abs(car.speed) / 220, 1);
+    car.heading += steering * 2.4 * speedFactor * Math.sign(car.speed) * deltaTime;
+  }
+
+  car.x += Math.cos(car.heading) * car.speed * deltaTime;
+  car.y += Math.sin(car.heading) * car.speed * deltaTime;
+  car.x = Math.max(12, Math.min(track.width - 12, car.x));
+  car.y = Math.max(12, Math.min(track.height - 12, car.y));
+
+  const onTrack = isOnTrack(car.x, car.y);
+  if (!onTrack) {
+    car.speed *= Math.exp(-2.2 * deltaTime);
+  }
+
+  const angle = getTrackAngle();
+  const previousProgress = raceProgress;
+  if (onTrack) {
+    raceProgress += shortestAngleDelta(angle, lastTrackAngle);
+    while (
+      nextCheckpoint < 3 &&
+      raceProgress >= ((nextCheckpoint + 1) * Math.PI) / 2
+    ) {
+      nextCheckpoint += 1;
+    }
+    while (
+      nextCheckpoint > 0 &&
+      raceProgress < (nextCheckpoint * Math.PI) / 2
+    ) {
+      nextCheckpoint -= 1;
+    }
+  }
+  lastTrackAngle = angle;
+
+  raceElapsed = performance.now() - raceStartedAt;
+  if (
+    nextCheckpoint === 3 &&
+    previousProgress < Math.PI * 2 &&
+    raceProgress >= Math.PI * 2
+  ) {
+    finishRace();
+  }
+
+  return onTrack;
+}
+
+function raceLoop(now) {
+  const deltaTime = Math.min((now - lastFrameAt) / 1000, 0.05);
+  lastFrameAt = now;
+  let onTrack = isOnTrack(car.x, car.y);
+
+  if (racePhase === "countdown") {
+    const remaining = sharedStartAt - Date.now();
+    if (remaining <= 0) {
+      racePhase = "running";
+      raceStartedAt = now - Math.max(0, -remaining);
+      raceOverlay.hidden = true;
+    } else {
+      raceOverlayTitle.textContent = String(Math.max(1, Math.ceil(remaining / 1000)));
+    }
+  }
+
+  if (racePhase === "running") {
+    onTrack = updateCar(deltaTime);
+    if (raceReturnToLobby && now - lastRaceStateAt >= 120) {
+      lastRaceStateAt = now;
+      broadcastRaceState(true);
+    }
+  }
+
+  drawRaceScene();
+  updateRaceHud(onTrack);
+
+  if (racePhase === "countdown" || racePhase === "running") {
+    animationFrame = window.requestAnimationFrame(raceLoop);
+  } else {
+    animationFrame = 0;
+  }
+}
+
+function resetRace() {
+  car.x = track.centerX;
+  car.y = track.centerY - track.laneRadiusY;
+  car.heading = 0;
+  car.speed = 0;
+  racePhase = "ready";
+  raceProgress = 0;
+  nextCheckpoint = 0;
+  lastTrackAngle = -Math.PI / 2;
+  raceElapsed = 0;
+  raceStartedAt = 0;
+  raceOverlayTitle.textContent = "Ready, driver?";
+  raceOverlayDescription.textContent =
+    "Complete one lap around the track. Stay on the road and beat the clock.";
+  raceResult.hidden = true;
+  raceStartButton.hidden = false;
+  raceStartButton.querySelector("span").textContent = "Start race";
+  raceHomeButton.hidden = true;
+  raceOverlay.hidden = false;
+  Object.keys(controls).forEach((control) => {
+    controls[control] = false;
+  });
+  updateRaceHud(true);
+  drawRaceScene();
+}
+
+function startSoloRace() {
+  raceReturnToLobby = false;
+  showScreen("race");
+  resizeRaceCanvas();
+  resetRace();
+  raceModeLabel.innerHTML = '<span class="eyebrow-line"></span> SOLO TIME TRIAL / ONE LAP';
+  raceTitle.textContent = "Gridline Circuit";
+  raceExitButton.querySelector("span").textContent = "Exit race";
+  raceHomeButton.querySelector("span").textContent = "Back to home";
+  raceNetworkStatus.hidden = true;
+}
+
+function beginRace(startAt, multiplayer) {
+  if (animationFrame) {
+    window.cancelAnimationFrame(animationFrame);
+  }
+
+  raceReturnToLobby = multiplayer;
+  remoteCars.clear();
+  raceSyncWarningShown = false;
+  showScreen("race");
+  resizeRaceCanvas();
+  resetRace();
+  raceModeLabel.innerHTML = multiplayer
+    ? '<span class="eyebrow-line"></span> MULTIPLAYER RACE / ONE LAP'
+    : '<span class="eyebrow-line"></span> SOLO TIME TRIAL / ONE LAP';
+  raceTitle.textContent = multiplayer ? "Room race" : "Gridline Circuit";
+  raceExitButton.querySelector("span").textContent =
+    multiplayer ? "Back to lobby" : "Exit race";
+  raceHomeButton.querySelector("span").textContent =
+    multiplayer ? "Back to lobby" : "Back to home";
+  raceNetworkStatus.hidden = !multiplayer;
+  if (multiplayer) {
+    const driverCount = currentChannel ? readPlayers(currentChannel).length : 1;
+    raceNetworkStatus.textContent = `LIVE ROOM / ${driverCount} DRIVER${driverCount === 1 ? "" : "S"}`;
+  }
+
+  sharedStartAt = startAt;
+  const remaining = sharedStartAt - Date.now();
+  racePhase = remaining > 0 ? "countdown" : "running";
+  raceStartButton.hidden = true;
+  raceHomeButton.hidden = true;
+  if (racePhase === "countdown") {
+    raceOverlay.hidden = false;
+    raceOverlayTitle.textContent = String(Math.max(1, Math.ceil(remaining / 1000)));
+    raceOverlayDescription.textContent = "Get ready…";
+  } else {
+    raceOverlay.hidden = true;
+  }
+  lastFrameAt = performance.now();
+  raceStartedAt = racePhase === "running" ? lastFrameAt - Math.max(0, -remaining) : 0;
+  lastRaceStateAt = 0;
+  animationFrame = window.requestAnimationFrame(raceLoop);
+}
+
+async function startRoomRace() {
+  if (!activeRoomCode || !currentChannel) {
+    showMessage(lobbyError, "Reconnect to the room before starting a race.");
+    return;
+  }
+
+  showMessage(lobbyError, "");
+  setBusy(roomStartRaceButton, true, "Starting race…");
+  const startAt = Date.now() + 4000;
+  try {
+    const status = await currentChannel.send({
+      type: "broadcast",
+      event: "race-start",
+      payload: { startAt },
+    });
+    if (status !== "ok") {
+      showMessage(lobbyError, "The start signal could not be sent. Please try again.");
+      return;
+    }
+    beginRace(startAt, true);
+  } catch {
+    showMessage(lobbyError, "The start signal could not be sent. Check the room connection.");
+  } finally {
+    setBusy(roomStartRaceButton, false, "Start race");
+  }
+}
+
+function startRaceFromOverlay() {
+  if (raceReturnToLobby) {
+    void startRoomRace();
+  } else {
+    beginRace(Date.now() + 3000, false);
+  }
+}
+
+function exitRace() {
+  if (animationFrame) {
+    window.cancelAnimationFrame(animationFrame);
+    animationFrame = 0;
+  }
+  const returnToLobby = raceReturnToLobby && currentChannel && activeRoomCode;
+  if (returnToLobby) {
+    broadcastRaceState(false);
+  }
+  racePhase = "idle";
+  Object.keys(controls).forEach((control) => {
+    controls[control] = false;
+  });
+  if (returnToLobby) {
+    raceReturnToLobby = false;
+    raceNetworkStatus.hidden = true;
+    renderPlayers(readPlayers(currentChannel));
+    showScreen("lobby");
+  } else {
+    raceReturnToLobby = false;
+    showScreen("home");
+  }
+}
+
+const keyControls = {
+  arrowup: "accelerate",
+  w: "accelerate",
+  arrowdown: "brake",
+  s: "brake",
+  arrowleft: "left",
+  a: "left",
+  arrowright: "right",
+  d: "right",
+};
+
+window.addEventListener("keydown", (event) => {
+  if (screens.race.hidden) {
+    return;
+  }
+  const control = keyControls[event.key.toLowerCase()];
+  if (control && (racePhase === "running" || racePhase === "countdown")) {
+    event.preventDefault();
+    controls[control] = true;
+  }
+});
+
+window.addEventListener("keyup", (event) => {
+  const control = keyControls[event.key.toLowerCase()];
+  if (control) {
+    controls[control] = false;
+  }
+});
+
+window.addEventListener("blur", () => {
+  Object.keys(controls).forEach((control) => {
+    controls[control] = false;
+  });
+});
+
+document.querySelectorAll("[data-control]").forEach((button) => {
+  const control = button.dataset.control;
+  const release = () => {
+    controls[control] = false;
+    button.classList.remove("is-pressed");
+  };
+  button.addEventListener("pointerdown", (event) => {
+    if (racePhase !== "running" && racePhase !== "countdown") {
+      return;
+    }
+    event.preventDefault();
+    controls[control] = true;
+    button.classList.add("is-pressed");
+    button.setPointerCapture(event.pointerId);
+  });
+  button.addEventListener("pointerup", release);
+  button.addEventListener("pointercancel", release);
+  button.addEventListener("lostpointercapture", release);
+});
+
+window.addEventListener("resize", resizeRaceCanvas);
+
 document.querySelector("#create-room").addEventListener("click", createRoom);
 
 document.querySelector("#show-join").addEventListener("click", () => {
@@ -297,6 +961,14 @@ document.querySelector("#show-join").addEventListener("click", () => {
   showMessage(joinError, "");
   showScreen("join");
   roomCodeInput.focus();
+});
+
+document.querySelector("#play-solo").addEventListener("click", startSoloRace);
+document.querySelector("#exit-race").addEventListener("click", exitRace);
+document.querySelector("#race-home").addEventListener("click", exitRace);
+document.querySelector("#start-race").addEventListener("click", startRaceFromOverlay);
+roomStartRaceButton.addEventListener("click", () => {
+  void startRoomRace();
 });
 
 document.querySelectorAll("[data-go-home]").forEach((button) => {

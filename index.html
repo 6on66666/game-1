@@ -48,6 +48,10 @@
             <button id="show-join" class="button button-secondary" type="button">
               <span>Join with a code</span><span class="button-arrow" aria-hidden="true">↗</span>
             </button>
+            <div class="button-divider"><span>OR TAKE A SOLO LAP</span></div>
+            <button id="play-solo" class="button button-solo" type="button">
+              <span>Play a one-lap time trial</span><span class="button-arrow" aria-hidden="true">→</span>
+            </button>
             <p id="home-error" class="message message-error" role="alert" hidden></p>
           </div>
 
@@ -109,9 +113,77 @@
             <ul id="player-list" class="player-list" aria-live="polite"></ul>
             <p id="lobby-status" class="lobby-status">Waiting for your friends to join…</p>
             <p id="lobby-error" class="message message-error" role="alert" hidden></p>
+            <p class="lobby-start-note">Start a one-lap race for everyone in this room.</p>
+            <button id="start-room-race" class="button button-primary" type="button">
+              <span>Start race</span><span class="button-arrow" aria-hidden="true">→</span>
+            </button>
             <button id="leave-room" class="button button-secondary" type="button">
               <span>Leave room</span><span class="button-arrow" aria-hidden="true">↗</span>
             </button>
+          </div>
+        </section>
+
+        <section id="race-screen" class="screen race-screen" hidden>
+          <div class="race-heading">
+            <div>
+              <p id="race-mode-label" class="eyebrow"><span class="eyebrow-line"></span> SOLO TIME TRIAL / ONE LAP</p>
+              <h2 id="race-title" class="race-title">Gridline Circuit</h2>
+            </div>
+            <button id="exit-race" class="back-button race-exit" type="button">← <span>Exit race</span></button>
+          </div>
+
+          <div class="race-hud" aria-label="Race information">
+            <div class="race-stat">
+              <span class="race-stat-label">LAP</span>
+              <strong>1 <small>/ 1</small></strong>
+            </div>
+            <div class="race-stat">
+              <span class="race-stat-label">TIME</span>
+              <strong><span id="race-time">0.00</span><small>s</small></strong>
+            </div>
+            <div class="race-stat">
+              <span class="race-stat-label">SPEED</span>
+              <strong><span id="race-speed">0</span><small> km/h</small></strong>
+            </div>
+            <div class="race-stat race-stat-surface">
+              <span class="race-stat-label">SURFACE</span>
+              <strong id="race-surface">READY</strong>
+            </div>
+          </div>
+
+          <div class="race-stage">
+            <canvas id="race-canvas" width="960" height="560" aria-label="Top-down view of the Gridline racing circuit">
+              Your browser does not support the racing game's canvas.
+            </canvas>
+            <div id="race-overlay" class="race-overlay">
+              <div class="race-modal">
+                <p class="race-modal-kicker">GRIDLINE CIRCUIT / 1 LAP</p>
+                <h3 id="race-overlay-title">Ready, driver?</h3>
+                <p id="race-overlay-description">Complete one lap around the track. Stay on the road and beat the clock.</p>
+                <p id="race-result" class="race-result" hidden></p>
+                <button id="start-race" class="button button-primary" type="button">
+                  <span>Start race</span><span class="button-arrow" aria-hidden="true">→</span>
+                </button>
+                <button id="race-home" class="button button-secondary race-home-button" type="button" hidden>
+                  <span>Back to home</span><span class="button-arrow" aria-hidden="true">↗</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="race-progress" aria-label="Lap progress">
+            <span id="race-progress-fill"></span>
+          </div>
+
+          <div class="race-bottom">
+            <p class="race-instructions"><strong>Keyboard:</strong> WASD or arrow keys to steer and drive.</p>
+            <p id="race-network-status" class="race-network-status" hidden></p>
+            <div class="touch-controls" aria-label="Touch driving controls">
+              <button class="touch-control" type="button" data-control="left" aria-label="Steer left">←</button>
+              <button class="touch-control touch-control-brake" type="button" data-control="brake">BRAKE</button>
+              <button class="touch-control touch-control-gas" type="button" data-control="accelerate">GAS ↑</button>
+              <button class="touch-control" type="button" data-control="right" aria-label="Steer right">→</button>
+            </div>
           </div>
         </section>
       </main>
